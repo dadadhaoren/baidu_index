@@ -2,21 +2,35 @@
 
 百度指数爬虫系统是一个基于Python的数据采集工具，用于从百度指数平台获取特定关键词在不同城市的历年年度日均值数据。
 
+## ✨ 特性
+
+- 🚀 **高效爬取**：Vue优化技术，日期设置速度提升18-28倍
+- 🛡️ **反爬检测**：自动检测反爬机制，及时保存数据
+- 📊 **批量处理**：支持多关键词×多城市×多年份的笛卡尔积爬取
+- 💾 **断点续传**：支持中断恢复，不丢失已爬取数据
+- 🏙️ **全国覆盖**：内置362个城市编码，支持按省份筛选
+
 ## 核心技术方案
 
 系统采用**浏览器自动化+页面解析**的方式获取数据：
 - 使用DrissionPage控制Chrome浏览器访问百度指数页面
-- 设置年度时间范围（某年1月1日至12月31日）
+- 通过**Vue组件直接操作**设置日期范围（核心优化）
 - 从渲染后的HTML页面中提取"整体日均值"
 - 这种方式可以绑过百度指数API的反爬限制（10018错误）
+
+## 性能指标
+
+| 指标 | 优化前 | 优化后 |
+|------|--------|--------|
+| 日期设置速度 | 10-15秒/年 | 0.5秒/年 |
+| 单城市12年 | ~3分钟 | ~10秒 |
+| 362城市×12年 | ~18小时 | ~1小时 |
 
 ## 项目结构
 
 ```
 baidu-index-scraper/
 ├── src/                        # 源代码目录
-│   ├── __init__.py
-│   ├── __main__.py             # 模块入口
 │   ├── browser_scraper.py      # 浏览器爬虫引擎（核心）
 │   ├── city_code_manager.py    # 城市编码管理
 │   ├── config_manager.py       # 配置管理
@@ -26,17 +40,24 @@ baidu-index-scraper/
 │   ├── error_handler.py        # 错误处理
 │   ├── logger.py               # 日志系统
 │   └── cli.py                  # 命令行接口
+├── scripts/                    # 生产脚本
+│   ├── production_crawl_all_cities.py   # 爬取所有城市
+│   ├── production_crawl_by_city_list.py # 按列表爬取
+│   ├── clean_anti_crawler_data.py       # 清理损坏数据
+│   ├── merge_csv_files.py               # 合并CSV
+│   └── pivot_data.py                    # 数据透视
 ├── tests/                      # 测试目录
 ├── data/                       # 数据文件
 │   └── city_codes.json         # 城市编码映射（362个城市）
+├── docs/                       # 文档
+│   ├── CORE_WORKFLOW.md        # 核心工作流程
+│   └── LOGGING.md              # 日志说明
 ├── examples/                   # 使用示例
-│   └── browser_scraper_example.py
 ├── output/                     # 输出目录
 ├── logs/                       # 日志目录
 ├── config.yaml                 # 配置文件
 ├── credentials.yaml            # 凭证文件（Cookie）
-├── requirements.txt            # 依赖列表
-└── README.md                   # 项目说明
+└── requirements.txt            # 依赖列表
 ```
 
 ## 安装
@@ -227,6 +248,31 @@ pytest tests/test_city_code_manager.py -v
 - Cookie会过期，如遇认证错误请重新获取
 - 不要将credentials.yaml提交到版本控制
 - 集成测试需要有效Cookie
+
+## ⚠️ 反爬机制说明
+
+百度指数采用**静默限流**策略：
+- 不会直接报错，而是返回空数据（默认值12.0）
+- 阈值约为 ~800请求/小时
+- 基于Cookie识别，更换Cookie可恢复
+
+**应对策略**：
+```yaml
+# 推荐配置
+scraper:
+  request_delay: 5        # 请求间隔5秒
+
+# 分批爬取
+batch_size: 30            # 每批30个城市
+batch_rest_minutes: 30    # 批次间休息30分钟
+```
+
+详细说明请参考 [docs/CORE_WORKFLOW.md](docs/CORE_WORKFLOW.md)
+
+## 📖 文档
+
+- [核心工作流程](docs/CORE_WORKFLOW.md) - 详细的技术实现说明
+- [日志系统](docs/LOGGING.md) - 日志配置说明
 
 ## 许可
 

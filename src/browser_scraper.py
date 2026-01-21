@@ -180,10 +180,28 @@ class BrowserScraper:
             
         Returns:
             字典，键为关键词，值为日均值
+            
+        Raises:
+            ScraperError: 当检测到反爬机制时抛出异常
         """
         results = {kw: None for kw in keywords}
         
         try:
+            # 首先检查是否触发反爬机制
+            body_text = page.ele('tag:body').text if page.ele('tag:body') else ''
+            
+            # 反爬检测：检查是否出现"暂无数据"但没有实际数据
+            if '暂无数据' in body_text or '没有找到' in body_text:
+                # 检查是否真的没有数据表格
+                table = page.ele('css:.veui-table')
+                if not table:
+                    # 可能是反爬，但也可能真的没数据，继续检查
+                    # 如果页面上有"数据范围"等正常元素，说明是真的没数据
+                    # 如果连这些元素都没有，可能是反爬
+                    if '数据范围' not in body_text and '趋势研究' not in body_text:
+                        self.logger.error("⚠️ 检测到可能的反爬机制：页面显示暂无数据且缺少正常页面元素")
+                        raise ScraperError("检测到反爬机制，请稍后重试或更新Cookie")
+            
             # 方法1: 从veui表格中提取数据（最可靠的方法）
             table = page.ele('css:.veui-table')
             if table:
@@ -229,8 +247,6 @@ class BrowserScraper:
                         return results
             
             # 方法2: 备用 - 通过正则表达式从页面文本中提取
-            body_text = page.ele('tag:body').text if page.ele('tag:body') else ''
-            
             if any(v is None for v in results.values()):
                 # 尝试查找所有日均值
                 all_matches = re.findall(r'整体日均值[^\d]*(\d[\d,]*)', body_text)
@@ -257,6 +273,9 @@ class BrowserScraper:
             
             return results
             
+        except ScraperError:
+            # 重新抛出ScraperError
+            raise
         except Exception as e:
             self.logger.error(f"提取多关键词日均值失败: {e}")
             return results
@@ -571,6 +590,127 @@ class BrowserScraper:
             import traceback
             self.logger.debug(traceback.format_exc())
             return False
+    
+    def _set_date_range_via_vue(self, page: ChromiumPage, year: int) -> bool:
+        """通过Vue实例直接设置日期范围（快速方法）
+        
+        直接操作Vue组件实例来设置日期，比UI点击快10-20倍。
+        根据探测结果，需要：
+        1. 设置Vue实例的日期属性
+        2. 调用submit()方法提交更改
+        3. 等待数据刷新
+        
+        Args:
+            page: 浏览器页面对象
+            year: 目标年份
+            
+        Returns:
+            是否成功设置日期范围
+        """
+        try:
+            start_date = f"{year}-01-01"
+            end_date = f"{year}-12-31"
+            
+            self.logger.info(f"通过Vue直接设置日期: {year}年")
+            
+            js_code = f'''
+            return (function() {{
+                var picker = document.querySelector('.index-date-range-picker');
+                if (!picker || !picker.__vue__) {{
+                    return {{success: false, error: 'Vue实例不存在'}};
+                }}
+                
+                var vue = picker.__vue__;
+                
+                try {{
+                    // 方法1: 设置日期属性
+                    vue.start = '{start_date}';
+                    vue.end = '{end_date}';
+                    
+                    // 方法2: 同时设置其他可能的属性
+                    if (vue.selectedRange !== undefined) {{
+                        vue.selectedRange = ['{start_date}', '{end_date}'];
+                    }}
+                    if (vue.value !== undefined) {{
+                        vue.value = ['{start_date}', '{end_date}'];
+                    }}
+                    if (vue.model !== undefined) {{
+                        vue.model = ['{start_date}', '{end_date}'];
+                    }}
+                    
+                    // 方法3: 调用submit方法提交更改（关键！）
+                    if (typeof vue.submit === 'function') {{
+                        vue.submit();
+                    }}
+                    
+                    // 方法4: 触发change事件
+                    if (vue.$emit) {{
+                        vue.$emit('change', ['{start_date}', '{end_date}']);
+                    }}
+                    
+                    // 方法5: 强制Vue更新
+                    if (vue.$forceUpdate) {{
+                        vue.$forceUpdate();
+                    }}
+                    
+                    return {{
+                        success: true,
+                        method: 'vue_direct',
+                        finalState: {{
+                            start: vue.start,
+                            end: vue.end
+                        }}
+                    }};
+                }} catch(e) {{
+                    return {{success: false, error: e.message}};
+                }}
+            }})();
+            '''
+            
+            result = page.run_js(js_code)
+            
+            if result and result.get('success'):
+                self.logger.info(f"✓ Vue直接设置成功: {year}年")
+                time.sleep(0.5)  # 短暂等待数据刷新
+                return True
+            else:
+                error_msg = result.get('error', '未知错误') if result else '无返回结果'
+                self.logger.warning(f"Vue直接设置失败: {error_msg}")
+                return False
+                
+        except Exception as e:
+            self.logger.warning(f"Vue直接设置异常: {e}")
+            return False
+    
+    def _set_date_range(self, page: ChromiumPage, year: int) -> bool:
+        """设置日期范围（智能方法选择）
+        
+        优先使用Vue直接设置（快速），失败时回退到UI点击（慢但稳定）
+        
+        Args:
+            page: 浏览器页面对象
+            year: 目标年份
+            
+        Returns:
+            是否成功设置日期范围
+            
+        Raises:
+            ScraperError: 当Vue和UI方法都失败时，表示可能触发反爬机制
+        """
+        # 方法1: 优先尝试Vue直接设置（快速）
+        if self._set_date_range_via_vue(page, year):
+            return True
+        
+        # 方法2: 回退到UI点击方法（慢但稳定）
+        self.logger.warning("Vue方法失败，回退到UI点击方法")
+        ui_success = self._set_date_range_via_ui(page, year)
+        
+        # 新增：如果两个方法都失败，这是反爬的强烈信号
+        if not ui_success:
+            self.logger.error("⚠️ Vue和UI方法都失败 - 可能触发反爬机制")
+            raise ScraperError("日期设置失败，可能触发反爬机制。请等待30分钟后更新Cookie并重试。")
+        
+        return True
     
     def _set_date_range_via_ui(self, page: ChromiumPage, year: int) -> bool:
         """通过页面UI设置日期范围
@@ -923,15 +1063,11 @@ class BrowserScraper:
         if not self._check_login_status(page):
             raise AuthenticationError("未登录或Cookie已失效")
         
-        # 通过UI设置日期范围
-        date_set_success = self._set_date_range_via_ui(page, year)
-        if date_set_success:
-            self.logger.info(f"日期范围已通过UI设置为 {year}年")
-            time.sleep(2)  # 等待数据刷新
-        else:
-            self.logger.warning(f"UI日期设置失败，尝试备用方案")
-            # 备用方案：使用预设时间范围
-            self._try_preset_time_range(page, year)
+        # 通过智能方法设置日期范围（优先Vue，回退UI）
+        # 注意：如果两个方法都失败，会抛出ScraperError
+        self._set_date_range(page, year)
+        self.logger.info(f"日期范围已设置为 {year}年")
+        time.sleep(1)  # 等待数据刷新（Vue方法更快，减少等待时间）
         
         # 验证日期是否正确设置
         body_text = page.ele('tag:body').text if page.ele('tag:body') else ''
@@ -1015,15 +1151,13 @@ class BrowserScraper:
             else:
                 self.logger.warning(f"地区设置失败: {city_name}")
         
-        # 步骤2: 通过UI设置日期范围
+        # 步骤2: 通过智能方法设置日期范围（优先Vue，回退UI）
+        # 注意：如果两个方法都失败，会抛出ScraperError
         # 等待页面稳定后再设置日期
         time.sleep(1)
-        date_set_success = self._set_date_range_via_ui(page, year)
-        if date_set_success:
-            self.logger.info(f"日期范围已通过UI设置为 {year}年")
-            time.sleep(2)  # 等待数据刷新
-        else:
-            self.logger.warning(f"UI日期设置失败")
+        self._set_date_range(page, year)
+        self.logger.info(f"日期范围已设置为 {year}年")
+        time.sleep(1)  # 等待数据刷新
         
         # 提取多个关键词的日均值
         results = self._extract_multiple_daily_averages(page, keywords)
@@ -1055,14 +1189,11 @@ class BrowserScraper:
         if not page:
             raise ScraperError("浏览器未初始化")
         
-        # 通过UI设置日期范围
-        date_set_success = self._set_date_range_via_ui(page, year)
-        if date_set_success:
-            self.logger.info(f"日期范围已切换为 {year}年")
-            time.sleep(2)  # 等待数据刷新
-        else:
-            self.logger.warning(f"UI日期设置失败，尝试备用方案")
-            self._try_preset_time_range(page, year)
+        # 通过智能方法设置日期范围（优先Vue，回退UI）
+        # 注意：如果两个方法都失败，会抛出ScraperError
+        self._set_date_range(page, year)
+        self.logger.info(f"日期范围已切换为 {year}年")
+        time.sleep(1)  # 等待数据刷新
         
         # 提取多个关键词的日均值
         results = self._extract_multiple_daily_averages(page, keywords)
@@ -1091,14 +1222,11 @@ class BrowserScraper:
         if not page:
             raise ScraperError("浏览器未初始化")
         
-        # 通过UI设置日期范围
-        date_set_success = self._set_date_range_via_ui(page, year)
-        if date_set_success:
-            self.logger.info(f"日期范围已切换为 {year}年")
-            time.sleep(2)  # 等待数据刷新
-        else:
-            self.logger.warning(f"UI日期设置失败，尝试备用方案")
-            self._try_preset_time_range(page, year)
+        # 通过智能方法设置日期范围（优先Vue，回退UI）
+        # 注意：如果两个方法都失败，会抛出ScraperError
+        self._set_date_range(page, year)
+        self.logger.info(f"日期范围已切换为 {year}年")
+        time.sleep(1)  # 等待数据刷新
         
         # 提取日均值
         daily_average = self._extract_daily_average(page)

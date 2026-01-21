@@ -61,5 +61,5 @@ htmlcov/
 # Jupyter
 .ipynb_checkpoints/
 
-# Kiro specs (可选保留)
-# .kiro/
+# Kiro specs (开发过程文件，不上传)
+.kiro/
